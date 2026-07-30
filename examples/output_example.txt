@@ -1,0 +1,58 @@
+📖  Reading: sample_contract.txt
+📄  Extracted 1016 characters.
+
+🔍  Scanning for dates...
+   Found 8 date references.
+
+🏷️  Classifying dates by context...
+=================================================================
+📅  LEGAL DATE EXTRACTOR — REPORT
+📄  File: sample_contract.txt
+📊  Total dates found: 8
+     ⏰ Deadlines: 4  |  ⚖️  Hearings: 1  |  📝 Contracts: 3  |  📌 Other: 0
+=================================================================
+
+⏰  DEADLINE
+-----------------------------------------------------------------
+
+  1. 📅 15th March 2024
+     📋 ...ng    30 days' written notice.  4. HEARING: Any dispute shall be listed for hearing on or before 【15th March 2024】 at the Delhi High Court.  5. ANNUAL LEAVE: The Employee is entitled to 21 working ...
+     🔤 Format: Ordinal + Month + Year
+
+  2. 📅 30th November 2024
+     📋 ...ed at least 7 days in advance.  6. DEADLINES: The annual performance review must be completed by 【30th November 2024】 . All bonus payments shall be made before    31st March 2025.  IN WITNESS WHERE...
+     🔤 Format: Ordinal + Month + Year
+
+  3. 📅 31st March 2025
+     📋 ...mance review must be completed by    30th November 2024. All bonus payments shall be made before 【31st March 2025】 .  IN WITNESS WHEREOF, the parties have executed this Agreement on the date first ...
+     🔤 Format: Ordinal + Month + Year
+
+  4. 📅 15th January 2024
+     📋 ...TNESS WHEREOF, the parties have executed this Agreement on the date first above written.  SIGNED on 【15th January 2024】 at Mumbai....
+     🔤 Format: Ordinal + Month + Year
+
+⚖️  HEARING
+-----------------------------------------------------------------
+
+  1. 📅 31st July 2024
+     📋 ...5.  2. PROBATION: The Employee shall be on probation for 6 months from the    start date, ending on 【31st July 2024】 .  3. NOTICE PERIOD: Either party may terminate this agreement by giving    30 d...
+     🔤 Format: Ordinal + Month + Year
+
+📝  CONTRACT
+-----------------------------------------------------------------
+
+  1. 📅 15th January 2024
+     📋 ...EMPLOYMENT AGREEMENT  This Agreement is made on 【15th January 2024】 between ABC Corp and John Doe.  1. TERM: The employment shall commence on 1st February 2024 and con...
+     🔤 Format: Ordinal + Month + Year
+
+  2. 📅 1st February 2024
+     📋 ...made on 15th January 2024 between ABC Corp and John Doe.  1. TERM: The employment shall commence on 【1st February 2024】 and continue    until 31st January 2027, unless terminated earlier as per cla...
+     🔤 Format: Ordinal + Month + Year
+
+  3. 📅 31st January 2027
+     📋 ...rp and John Doe.  1. TERM: The employment shall commence on 1st February 2024 and continue    until 【31st January 2027】 , unless terminated earlier as per clause 5.  2. PROBATION: The Employee shal...
+     🔤 Format: Ordinal + Month + Year
+
+=================================================================
+💡  Need calendar export? Try: python extractor.py --ical file.pdf
+=================================================================
