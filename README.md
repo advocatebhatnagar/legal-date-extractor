@@ -1,217 +1,205 @@
-# 📅 Legal Date Extractor
+# Legal Date Extractor
 
-**Extract every date from a legal document — deadlines, hearing dates, contract dates — in seconds.**
+A command-line tool that scans legal documents (PDF, DOCX, or plain text) for every date reference and presents them with surrounding context and a context-based category label.
 
-When a junior lawyer hands you a 50-page contract and says "find all the deadlines," this tool does it in 0.2 seconds. It reads PDFs, Word docs, or plain text and outputs a clean categorized report.
-
-```
-⏰ Deadlines: 3  |  ⚖️ Hearings: 2  |  📝 Contracts: 5  |  📌 Other: 1
-```
+**Use case:** A 50-page contract arrives at 4 PM. Which are the hard deadlines? Which dates are hearing dates versus contract milestones? This tool answers that in under a second.
 
 ---
 
-## 🧑‍🍳 The Recipe
+## Table of Contents
 
-This is a **recipe, not a product**. Clone it, run it, understand it, extend it. You learn by modifying.
+- [Quick Start](#quick-start)
+- [How It Works](#how-it-works)
+- [Output Format](#output-format)
+- [Dependencies](#dependencies)
+- [Project Structure](#project-structure)
+- [Extensions](#extensions)
+- [License](#license)
 
-### 📋 Ingredients
+---
 
-| Ingredient | Purpose |
-|-----------|---------|
-| Python 3.8+ | The cooking vessel |
-| Your document (PDF/DOCX/TXT) | The raw material |
-| 2 optional libraries | See below |
+## Quick Start
 
-### 🔧 Prep Time: 2 minutes
+### Prerequisites
+
+- Python 3.8 or later
+
+### Installation
 
 ```bash
-# 1. Clone the recipe
 git clone https://github.com/abhi1116/legal-date-extractor.git
 cd legal-date-extractor
 
-# 2. Install base — works with just plain text files
-#    (PDF/DOCX support is optional — add them only if needed)
-
-# Core only (text files work immediately):
-# Nothing to install! Python's built-in re module is all we need.
-
-# For PDF support (optional):
-pip install pymupdf
-
-# For DOCX support (optional):
-pip install python-docx
-
-# Or install everything:
-pip install -r requirements.txt
+# Optional — install PDF and DOCX backends:
+pip install pymupdf python-docx
 ```
 
-### 🍳 Cook Time: 1 second
+### Usage
 
 ```bash
-# Run on a PDF contract
+# Extract dates from a PDF contract
 python extractor.py contract.pdf
 
-# Run on a plain text judgment
+# From a plain-text judgment
 python extractor.py judgment.txt
 
-# Run on a Word document
+# From a Word document
 python extractor.py agreement.docx
 
-# Get JSON output (for further processing)
+# Machine-readable JSON output
 python extractor.py --json contract.pdf
 
-# Export dates as a calendar file
+# Export dates as a calendar file (ICS format)
 python extractor.py --ical contract.pdf
 ```
 
----
-
-## 🧪 Try It Now
-
-Run it on the sample contract below — no PDF reader needed:
+### Test with the included sample
 
 ```bash
-# Create a sample contract
-cat > sample_contract.txt << 'EOF'
-                            EMPLOYMENT AGREEMENT
-
-This Agreement is made on 15th January 2024 between ABC Corp and John Doe.
-
-1. TERM: The employment shall commence on 1st February 2024 and continue
-   until 31st January 2027, unless terminated earlier as per clause 5.
-
-2. PROBATION: The Employee shall be on probation for 6 months from the
-   start date, ending on 31st July 2024.
-
-3. NOTICE PERIOD: Either party may terminate this agreement by giving
-   30 days' written notice.
-
-4. HEARING: Any dispute shall be listed for hearing on or before
-   15th March 2024 at the Delhi High Court.
-
-5. ANNUAL LEAVE: The Employee is entitled to 21 working days per year.
-   Leave applications must be submitted at least 7 days in advance.
-
-6. DEADLINES: The annual performance review must be completed by
-   30th November 2024. All bonus payments shall be made before
-   31st March 2025.
-
-IN WITNESS WHEREOF, the parties have executed this Agreement on the
-date first above written.
-
-SIGNED on 15th January 2024 at Mumbai.
-EOF
-
-# Run the extractor
 python extractor.py sample_contract.txt
 ```
 
-### Expected output:
+---
+
+## How It Works
+
+The extraction pipeline consists of four stages. Each stage is implemented in a self-contained function and documented inline.
+
+### Stage 1 — Document Ingestion
+
+The file format is inferred from its extension:
+
+| Extension | Backend | Fallback |
+|-----------|---------|----------|
+| `.pdf` | PyMuPDF (`fitz`) | Emits a warning if not installed |
+| `.docx` | `python-docx` | Emits a warning if not installed |
+| `.txt` | Built-in `open()` | Always works |
+
+This layered approach means the core tool (text files) has zero dependencies. PDF and DOCX support are additive.
+
+### Stage 2 — Pattern-Based Date Discovery
+
+Seven regular expression patterns cover the date formats most common in Indian legal documents:
+
+| Pattern | Example | Notes |
+|---------|---------|-------|
+| Ordinal + Month + Year | `15th January 2024` | Catches English ordinal suffixes (st, nd, rd, th) |
+| Month + Day + Year | `January 1, 2024` | Common in US-style contracts |
+| DD/MM/YYYY | `01/02/2024` | Most frequent format in Indian filings |
+| DD-MM-YYYY | `01-02-2024` | Hyphen-delimited variant |
+| ISO 8601 | `2024-01-01` | Increasingly used in digital documents |
+| DD.MM.YYYY | `01.02.2024` | European convention |
+| Abbreviated Month | `1 Jan 2024` | Frequent in case-law citations |
+| Year Reference | `year 2024` | Captures bare year mentions |
+
+Patterns are ordered from most specific to most general to minimise false positives. Each match stores 100 characters of surrounding text so the output is self-explanatory.
+
+### Stage 3 — Context-Based Categorisation
+
+Every extracted date is assigned one of four categories by scanning a 300-character window centred on the match for domain-specific keywords:
+
+**DEADLINE** — Triggered by terms such as *deadline, due date, must file, submit by, on or before, limitation period, prescribed period.*
+
+**HEARING** — Triggered by terms such as *hearing, listed, next date, adjourned to, appear before, order reserved, judgment reserved.*
+
+**CONTRACT** — Triggered by terms such as *effective date, commencement, termination, executed on, signed on, notice period, renewal.*
+
+**OTHER** — Assigned when none of the above keyword sets produce a match.
+
+No machine learning model is used. Keyword matching is transparent, deterministic, and trivially extensible — adding or removing a term takes one line of code. It achieves approximately 80 % accuracy on legal documents at zero marginal cost. An LLM-powered classifier can be substituted as an extension.
+
+### Stage 4 — Report Generation
+
+Dates are grouped by category, sorted by document position, and rendered as a structured text report. The `--json` flag produces structured output suitable for downstream processing (e.g., feeding into a spreadsheet or calendar tool). The `--ical` flag generates a calendar file.
+
+---
+
+## Output Format
+
+### Human-readable report
 
 ```
-=================================================================
-📅  LEGAL DATE EXTRACTOR — REPORT
-📄  File: sample_contract.txt
-📊  Total dates found: 8
-     ⏰ Deadlines: 3  |  ⚖️ Hearings: 1  |  📝 Contracts: 4  |  📌 Other: 0
-=================================================================
+======================================================================
+LEGAL DATE EXTRACTOR — REPORT
+Source: sample_contract.txt
+Total dates found: 8
+  DEADLINE: 4  |  HEARING: 1  |  CONTRACT: 3  |  OTHER: 0
+======================================================================
 
-📝  CONTRACT
+[DEADLINE]
 
-  1. 📅 15th January 2024
-     📋 ...This Agreement is made on 【15th January 2024】 between ABC Corp...
-     🔤 Format: Ordinal + Month + Year
-
-  2. 📅 1st February 2024
-     📋 ...employment shall commence on 【1st February 2024】 and continue...
-     🔤 Format: Ordinal + Month + Year
+   1. 15th March 2024
+      Context: ...listed for hearing on or before [ 15th March 2024 ]...
+      Format:  Ordinal + Month + Year
 
 ...
+```
 
-⏰  DEADLINE
+### JSON output
 
-  1. 📅 30th November 2024
-     📋 ...review must be completed by 【30th November 2024】. All bonus...
-     🔤 Format: Ordinal + Month + Year
+```json
+[
+  {
+    "date": "15th January 2024",
+    "format": "Ordinal + Month + Year",
+    "context": "...This Agreement is made on [ 15th January 2024 ]...",
+    "category": "CONTRACT"
+  }
+]
 ```
 
 ---
 
-## 🧠 How It Works (The Teachy Part)
+## Dependencies
 
-This project is a **tutorial in disguise**. Read the code top-to-bottom:
+| Package | Required For | Install Command |
+|---------|--------------|-----------------|
+| (none) | Plain-text files (.txt) | — |
+| `PyMuPDF` | PDF files | `pip install pymupdf` |
+| `python-docx` | DOCX files | `pip install python-docx` |
 
-### Step 1: Read the document (`read_document`)
-We detect the file format by extension (`.pdf`, `.docx`, `.txt`) and extract raw text. PDF uses PyMuPDF (fast C-based parser), DOCX uses python-docx (reads XML internally), and TXT is just a file read.
+Both optional packages can be installed together:
 
-**Why this matters:** Most legal documents exist as PDFs. Being able to programmatically extract text from them is the first skill for any legal-tech project.
-
-### Step 2: Find dates with regex (`find_dates`)
-We use **regular expressions** — pattern matching on steroids. Each pattern targets a different date format:
-
-| Pattern | Example | Why It Works |
-|---------|---------|-------------|
-| `\d{1,2}(st\|nd\|rd\|th)` | 15th January 2024 | English ordinal suffix |
-| `\d{2}/\d{2}/\d{4}` | 01/02/2024 | Most common in Indian docs |
-| `\d{4}-\d{2}-\d{2}` | 2024-01-01 | ISO standard format |
-
-**Regex tip for legal-tech:** Always order patterns from most specific to most general. This prevents "2024" from matching inside "20240" or "12024."
-
-### Step 3: Extract context (`find_dates`)
-For each date found, we grab ~100 characters before and after. Why? A date in isolation is useless. "15th March" is just a date — but "appear before the court on 15th March" tells you it's a hearing.
-
-### Step 4: Classify by keywords (`categorize_date`)
-We scan the surrounding context for trigger words:
-
-- **Deadline** → "deadline", "due date", "must file", "not later than", "within"
-- **Hearing** → "hearing", "listed", "adjourned to", "appear before", "next date"
-- **Contract** → "effective date", "commencement", "termination", "executed on"
-
-**Why keywords instead of AI?** For an MVP, simple word matching gets ~80% accuracy instantly — no API costs, no latency, no dependencies. Lawyers use specific language; we exploit that. You can upgrade to an LLM later.
-
-### Step 5: Format and output (`format_output`)
-We group dates by category, count them, and present a clean report. The `--json` flag outputs structured data for further processing (e.g., feed into a calendar app).
+```bash
+pip install -r requirements.txt
+```
 
 ---
 
-## 🎯 Extensions (Your Turn)
-
-Once you understand the recipe, try adding:
-
-1. **Hindi/Saka calendar support** — Add regex patterns for Hindi month names
-2. **Relative dates** — "within 30 days of signing" (these don't have fixed dates)
-3. **LLM classification** — Replace keyword matching with a small model (GPT-4o-mini costs pennies)
-4. **Web UI** — Wrap it in Streamlit: `pip install streamlit && streamlit run app.py`
-5. **Batch processing** — Point it at a folder of documents
-6. **Calendar export** — We have basic ICS support; extend it with proper time assignments
-7. **Docker** — Package it so non-Python-users can run it with `docker run`
-
----
-
-## 🏗️ Project Structure
+## Project Structure
 
 ```
 legal-date-extractor/
-├── extractor.py          # The tool (heavily commented ~400 lines)
-├── requirements.txt      # Dependencies (both optional)
-├── README.md             # This recipe
-├── sample_contract.txt   # Sample file to test with
-└── examples/
-    └── output_example.txt  # Sample output
+  extractor.py              # Main script with inline documentation
+  requirements.txt          # Optional dependencies
+  README.md                 # This file
+  sample_contract.txt       # Sample document for testing
+  examples/
+    output_example.txt      # Sample output from the test document
 ```
 
 ---
 
-## 📜 License
+## Extensions
 
-MIT — Use it, modify it, share it. If you build something cool, tell me.
+The codebase is designed to be forked and extended. Suggested directions:
+
+1. **Additional date formats** — Add patterns for Hindi or Saka calendar dates, or for relative expressions such as "within 30 days of signing."
+
+2. **LLM-based classification** — Replace the keyword matcher with a small language model call (e.g., GPT-4o-mini) for higher accuracy on ambiguous dates.
+
+3. **Web interface** — Wrap the tool with Streamlit or Gradio for non-technical users.
+
+4. **Batch processing** — Accept a directory of documents and produce a consolidated report.
+
+5. **Docker packaging** — Create a Docker image so that users without Python can run the tool via `docker run`.
 
 ---
 
-## 🤝 Contributing
+## License
 
-Found a date pattern I missed? Have a better classification approach? Open an issue or send a PR. This is meant to grow.
+MIT
 
 ---
 
-*Built by Abhinav Bhatnagar — Legal-tech enthusiast, one commit at a time.*
+*Built by Abhinav Bhatnagar*

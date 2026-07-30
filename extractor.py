@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """
-📅 Legal Date Extractor
-Extracts all dates from legal documents with surrounding context.
-Categorizes them as: DEADLINE, HEARING, CONTRACT, or OTHER.
+Legal Date Extractor
+
+Extracts all date references from legal documents (PDF, DOCX, plain text)
+along with surrounding context and a context-based category label.
 
 Usage:
     python extractor.py document.pdf
     python extractor.py document.txt
     python extractor.py document.docx
-
-The recipe format: Anyone can clone, install deps, and run.
 """
 
 import re
@@ -17,11 +16,9 @@ import sys
 import json
 from pathlib import Path
 
-# ─── OPTIONAL DEPENDENCIES ──────────────────────────────
-# We make PDF and DOCX support optional so the core logic
-# stays simple. Install extras with:
-#   pip install pymupdf    # for PDF support
-#   pip install python-docx  # for DOCX support
+
+# Optional dependencies — PDF and DOCX backends are loaded only when needed.
+# The core text extraction works with zero additional installs.
 
 try:
     import fitz  # PyMuPDF
@@ -36,74 +33,88 @@ except ImportError:
     HAS_DOCX = False
 
 
-# ─── DATE PATTERNS ──────────────────────────────────────
-# Step 1: We teach regex by showing each pattern.
-# These match the most common date formats in Indian legal documents.
+# ---------------------------------------------------------------------------
+# DATE PATTERN DEFINITIONS
+#
+# Seven regular expressions covering the most common date formats found in
+# Indian legal documents. Patterns are ordered from most specific to most
+# general to minimise false positives from substring matches.
+# ---------------------------------------------------------------------------
 
 DATE_PATTERNS = [
     # "1st January 2024", "2nd March 2023", "31st December 2024"
-    # This handles ordinal suffixes (st, nd, rd, th)
     (r'\b(\d{1,2}(?:st|nd|rd|th))\s+(January|February|March|April|May|June|'
      r'July|August|September|October|November|December)\s+(\d{4})\b',
      "Ordinal + Month + Year"),
 
-    # "January 1, 2024" — US-style month-first dates
+    # "January 1, 2024" — Month-first American style
     (r'\b(January|February|March|April|May|June|July|August|September|'
      r'October|November|December)\s+(\d{1,2})(?:st|nd|rd|th)?,\s+(\d{4})\b',
      "Month + Day + Year"),
 
-    # "01/01/2024" — DD/MM/YYYY (most common in Indian docs)
+    # "01/01/2024" — DD/MM/YYYY
     (r'\b(\d{2})/(\d{2})/(\d{4})\b', "DD/MM/YYYY"),
 
-    # "01-01-2024" — DD-MM-YYYY variant
+    # "01-01-2024"
     (r'\b(\d{2})-(\d{2})-(\d{4})\b', "DD-MM-YYYY"),
 
-    # "2024-01-01" — ISO format (increasingly used in digital docs)
-    (r'\b(\d{4})-(\d{2})-(\d{2})\b', "ISO Format"),
+    # "2024-01-01" — ISO 8601
+    (r'\b(\d{4})-(\d{2})-(\d{2})\b', "ISO 8601"),
 
-    # "01.01.2024" — Dot-separated European style
+    # "01.01.2024"
     (r'\b(\d{2})\.(\d{2})\.(\d{4})\b', "DD.MM.YYYY"),
 
-    # "1 Jan 2024" — Abbreviated month (common in case law citations)
+    # "1 Jan 2024" — Abbreviated month name
     (r'\b(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{4})\b',
      "Abbreviated Month"),
 
-    # "2024" alone in context of "year 2024" — catches just years
-    (r'\byear\s+(\d{4})\b', "Year mentioned"),
+    # "year 2024" — catches bare years when preceded by the word "year"
+    (r'\byear\s+(\d{4})\b', "Year Reference"),
 ]
 
 
-# ─── CONTEXT KEYWORDS ───────────────────────────────────
-# Step 2: We categorize dates by looking at nearby words.
-# This is basic NLP — no libraries needed, just word matching.
+# ---------------------------------------------------------------------------
+# CONTEXT KEYWORDS FOR CATEGORISATION
+#
+# Each date is assigned a category based on nearby trigger words. No machine
+# learning is used; domain-specific keyword matching yields approximately 80 %
+# accuracy on legal documents at zero cost. The approach is transparent and
+# trivially extensible — add or remove terms as needed.
+# ---------------------------------------------------------------------------
 
-DEADLINE_WORDS = [
-    'deadline', 'due date', 'last date', 'must file', 'submit by',
-    'before', 'within', 'not later than', 'on or before', 'cut-off',
-    'last day', 'expiry', 'expires', 'limitation period',
-    'prescribed period', 'within days', 'within weeks',
-]
+CATEGORIES = {
+    "DEADLINE": [
+        'deadline', 'due date', 'last date', 'must file', 'submit by',
+        'before', 'within', 'not later than', 'on or before', 'cut-off',
+        'last day', 'expiry', 'expires', 'limitation period',
+        'prescribed period', 'within days', 'within weeks',
+    ],
+    "HEARING": [
+        'hearing', 'listed', 'next date', 'adjourned to', 'appear before',
+        'court date', 'production', 'arguments', 'cross-examination',
+        'pronouncement', 'order reserved', 'judgment reserved',
+        'summons', 'notice to appear', 'personal appearance',
+    ],
+    "CONTRACT": [
+        'effective date', 'commencement', 'term', 'termination',
+        'executed on', 'signed on', 'dated this', 'agreement date',
+        'start date', 'end date', 'renewal', 'notice period',
+        'witnesseth', 'as of', 'on this day',
+    ],
+}
 
-HEARING_WORDS = [
-    'hearing', 'listed', 'next date', 'adjourned to', 'appear before',
-    'court date', 'production', 'arguments', 'cross-examination',
-    'pronouncement', 'order reserved', 'judgment reserved',
-    'summons', 'notice to appear', 'personal appearance',
-]
 
-CONTRACT_WORDS = [
-    'effective date', 'commencement', 'term', 'termination',
-    'executed on', 'signed on', 'dated this', 'agreement date',
-    'start date', 'end date', 'renewal', 'notice period',
-    'witnesseth', 'as of', 'on this day',
-]
-
+# ---------------------------------------------------------------------------
+# DOCUMENT READERS
+# ---------------------------------------------------------------------------
 
 def extract_text_from_pdf(path: str) -> str:
     """Extract text from a PDF using PyMuPDF."""
     if not HAS_PDF:
-        print("⚠️  PDF support requires: pip install pymupdf")
-        print("   Falling back to text mode. Convert to .txt or install pymupdf.")
+        sys.stderr.write(
+            "Warning: PDF support requires PyMuPDF.\n"
+            "  pip install pymupdf\n"
+        )
         return ""
     text_pages = []
     with fitz.open(path) as doc:
@@ -115,8 +126,10 @@ def extract_text_from_pdf(path: str) -> str:
 def extract_text_from_docx(path: str) -> str:
     """Extract text from a DOCX using python-docx."""
     if not HAS_DOCX:
-        print("⚠️  DOCX support requires: pip install python-docx")
-        print("   Falling back to text mode. Convert to .txt or install python-docx.")
+        sys.stderr.write(
+            "Warning: DOCX support requires python-docx.\n"
+            "  pip install python-docx\n"
+        )
         return ""
     doc = docx.Document(path)
     return "\n".join(p.text for p in doc.paragraphs)
@@ -125,11 +138,11 @@ def extract_text_from_docx(path: str) -> str:
 def read_document(path: str) -> str:
     """
     Read a legal document from PDF, DOCX, or plain text.
-    Automatically detects format by file extension.
+    Format is inferred from the file extension.
     """
     p = Path(path)
     if not p.exists():
-        print(f"❌ File not found: {path}")
+        sys.stderr.write(f"Error: file not found — {path}\n")
         sys.exit(1)
 
     suffix = p.suffix.lower()
@@ -141,15 +154,21 @@ def read_document(path: str) -> str:
     elif suffix == '.txt':
         return p.read_text(encoding='utf-8', errors='replace')
     else:
-        # Try reading as plain text if unknown extension
-        print(f"⚠️  Unknown format: {suffix}. Trying as plain text.")
+        sys.stderr.write(f"Warning: unknown extension '{suffix}'. "
+                         f"Attempting plain-text read.\n")
         return p.read_text(encoding='utf-8', errors='replace')
 
 
+# ---------------------------------------------------------------------------
+# DATE MATCHING
+# ---------------------------------------------------------------------------
+
 def find_dates(text: str) -> list:
     """
-    Step 3: Find all dates using regex patterns.
-    Returns a list of dicts: {date, format_type, position, context}
+    Scan the document text for date references using the defined patterns.
+
+    Returns a list of dictionaries, one per unique date found, with keys:
+      date, format, context, position, category.
     """
     results = []
 
@@ -157,15 +176,17 @@ def find_dates(text: str) -> list:
         for match in re.finditer(pattern, text, re.IGNORECASE):
             date_str = match.group(0).strip()
 
-            # Get surrounding context (100 chars before and after)
+            # Surrounding context (100 characters each side)
             start = max(0, match.start() - 100)
             end = min(len(text), match.end() + 100)
-            context_before = text[start:match.start()].strip()
-            context_after = text[match.end():end].strip()
-            full_context = f"...{context_before} 【{date_str}】 {context_after}..."
+            ctx_before = text[start:match.start()].strip()
+            ctx_after = text[match.end():end].strip()
 
-            # Clean context for display
-            full_context = full_context.replace('\n', ' ').replace('\r', '')
+            full_context = (
+                f"...{ctx_before} [ {date_str} ] {ctx_after}..."
+                .replace('\n', ' ')
+                .replace('\r', '')
+            )
             if len(full_context) > 200:
                 full_context = full_context[:200] + "..."
 
@@ -174,178 +195,100 @@ def find_dates(text: str) -> list:
                 'format': fmt_name,
                 'position': match.start(),
                 'context': full_context,
-                'category': 'OTHER',  # Will be classified next
+                'category': 'OTHER',
             })
 
-    # Remove near-duplicates (dates found at same position by different patterns)
-    # We keep the first match (longest pattern wins due to ordering)
+    # Deduplicate dates found at the same position by different patterns
+    seen = set()
     deduped = []
-    seen_positions = set()
     for r in results:
-        # Group nearby positions (within 3 chars)
-        pos_group = r['position'] // 3
-        if pos_group not in seen_positions:
-            seen_positions.add(pos_group)
+        group = r['position'] // 3
+        if group not in seen:
+            seen.add(group)
             deduped.append(r)
 
     return deduped
 
 
-def categorize_date(date_entry: dict, date_str: str, context_lower: str) -> str:
-    """
-    Step 4: Categorize a date based on surrounding words.
-    """
-    # Check for deadline/hearing/contract keywords in context
-    context_lower = context_lower.lower()
-
-    for word in DEADLINE_WORDS:
-        if word in context_lower:
-            return 'DEADLINE'
-
-    for word in HEARING_WORDS:
-        if word in context_lower:
-            return 'HEARING'
-
-    for word in CONTRACT_WORDS:
-        if word in context_lower:
-            return 'CONTRACT'
-
-    return 'OTHER'
-
+# ---------------------------------------------------------------------------
+# CATEGORISATION
+# ---------------------------------------------------------------------------
 
 def classify_dates(dates: list, full_text: str) -> list:
     """
-    Step 5: Classify all dates using context analysis.
+    Assign a category to each date by scanning a 300-character window
+    centred on the match for domain-specific trigger words.
     """
     for d in dates:
-        # Get expanded context for better classification
         start = max(0, d['position'] - 150)
         end = min(len(full_text), d['position'] + len(d['date']) + 150)
-        context = full_text[start:end].lower()
-        d['category'] = categorize_date(d, d['date'], context)
+        window = full_text[start:end].lower()
+
+        for cat, keywords in CATEGORIES.items():
+            for kw in keywords:
+                if kw in window:
+                    d['category'] = cat
+                    break
+            if d['category'] != 'OTHER':
+                break
+
     return dates
 
 
-def format_output(dates: list, filename: str) -> str:
+# ---------------------------------------------------------------------------
+# OUTPUT FORMATTERS
+# ---------------------------------------------------------------------------
+
+def format_report(dates: list, filename: str) -> str:
     """
-    Step 6: Format results as a clean readable report.
+    Render the extracted dates as a human-readable report grouped by
+    category. Designed for quick scanning by legal professionals.
     """
-    # Group by category
-    categories = {'DEADLINE': [], 'HEARING': [], 'CONTRACT': [], 'OTHER': []}
+    groups = {'DEADLINE': [], 'HEARING': [], 'CONTRACT': [], 'OTHER': []}
     for d in dates:
-        cat = d['category']
-        if cat in categories:
-            categories[cat].append(d)
-        else:
-            categories['OTHER'].append(d)
+        groups.setdefault(d['category'], []).append(d)
 
-    # Count by category
-    counts = {k: len(v) for k, v in categories.items()}
+    counts = {k: len(v) for k, v in groups.items()}
+    total = len(dates)
 
-    output = []
-    output.append("=" * 65)
-    output.append(f"📅  LEGAL DATE EXTRACTOR — REPORT")
-    output.append(f"📄  File: {filename}")
-    output.append(f"📊  Total dates found: {len(dates)}")
-    output.append(f"     ⏰ Deadlines: {counts['DEADLINE']}  |  "
-                  f"⚖️  Hearings: {counts['HEARING']}  |  "
-                  f"📝 Contracts: {counts['CONTRACT']}  |  "
-                  f"📌 Other: {counts['OTHER']}")
-    output.append("=" * 65)
+    lines = []
+    sep = "=" * 70
+    lines.append(sep)
+    lines.append(f"LEGAL DATE EXTRACTOR — REPORT")
+    lines.append(f"Source: {filename}")
+    lines.append(f"Total dates found: {total}")
+    lines.append(
+        f"  DEADLINE: {counts['DEADLINE']}  |  "
+        f"HEARING: {counts['HEARING']}  |  "
+        f"CONTRACT: {counts['CONTRACT']}  |  "
+        f"OTHER: {counts['OTHER']}"
+    )
+    lines.append(sep)
 
-    for cat_name, cat_icon in [('DEADLINE', '⏰'), ('HEARING', '⚖️'),
-                                 ('CONTRACT', '📝'), ('OTHER', '📌')]:
-        items = categories[cat_name]
+    for cat in ('DEADLINE', 'HEARING', 'CONTRACT', 'OTHER'):
+        items = groups.get(cat, [])
         if not items:
             continue
-        output.append(f"\n{cat_icon}  {cat_name}")
-        output.append("-" * 65)
+        lines.append(f"\n[{cat}]")
+        lines.append("-" * 70)
         for i, d in enumerate(items, 1):
-            output.append(f"\n  {i}. 📅 {d['date']}")
-            output.append(f"     📋 {d['context']}")
-            output.append(f"     🔤 Format: {d['format']}")
+            lines.append(f"\n  {i:2d}. {d['date']}")
+            lines.append(f"      Context: {d['context']}")
+            lines.append(f"      Format:  {d['format']}")
 
-    output.append("\n" + "=" * 65)
-    output.append("💡  Need calendar export? Try: python extractor.py --ical file.pdf")
-    output.append("=" * 65)
+    lines.append(f"\n{sep}")
+    lines.append("Tip: Use --json for machine-readable output.")
+    lines.append(sep)
 
-    return "\n".join(output)
+    return "\n".join(lines)
 
 
-def main():
-    """
-    🚀 Entry point. Usage: python extractor.py <document>
-    """
-    if len(sys.argv) < 2:
-        print("📅  Legal Date Extractor")
-        print("=" * 40)
-        print("Usage:  python extractor.py <file.pdf|file.txt|file.docx>")
-        print()
-        print("Examples:")
-        print("  python extractor.py contract.pdf")
-        print("  python extractor.py judgment.txt")
-        print("  python extractor.py --json agreement.docx")
-        print()
-        print("Optional flags:")
-        print("  --json     Output as JSON (machine-readable)")
-        print("  --ical     Export dates as ICS calendar file")
-        sys.exit(0)
-
-    # Check for flags
-    output_json = '--json' in sys.argv
-    output_ical = '--ical' in sys.argv
-    flags = {'--json', '--ical'}
-    files = [a for a in sys.argv[1:] if a not in flags]
-
-    if not files:
-        print("❌ Please provide a document file.")
-        sys.exit(1)
-
-    path = files[0]
-
-    # Read the document
-    print(f"📖  Reading: {path}")
-    text = read_document(path)
-
-    if not text.strip():
-        print("❌ No text found in document.")
-        sys.exit(1)
-
-    print(f"📄  Extracted {len(text)} characters.\n")
-
-    # Find all dates
-    print("🔍  Scanning for dates...")
-    dates = find_dates(text)
-    print(f"   Found {len(dates)} date references.\n")
-
-    if not dates:
-        print("ℹ️   No dates found. Try a document with explicit date references.")
-        sys.exit(0)
-
-    # Classify dates by context
-    print("🏷️  Classifying dates by context...")
-    dates = classify_dates(dates, text)
-
-    # Sort by position in document
-    dates.sort(key=lambda d: d['position'])
-
-    # Output
-    if output_json:
-        # Clean dates for JSON (remove datetime objects if any)
-        clean_dates = [{k: v for k, v in d.items() if k != 'position'} for d in dates]
-        print(json.dumps(clean_dates, indent=2, ensure_ascii=False))
-    else:
-        print(format_output(dates, path))
-
-    # Optional iCal export
-    if output_ical:
-        ical_path = Path(path).stem + "_dates.ics"
-        export_ical(dates, ical_path)
-        print(f"\n📅  Calendar exported: {ical_path}")
-
+# ---------------------------------------------------------------------------
+# CALENDAR EXPORT
+# ---------------------------------------------------------------------------
 
 def export_ical(dates: list, path: str):
-    """Export dates as an ICS calendar file (basic format)."""
+    """Export all extracted dates as an ICS calendar file."""
     from datetime import datetime
 
     lines = [
@@ -357,43 +300,83 @@ def export_ical(dates: list, path: str):
     for i, d in enumerate(dates):
         uid = f"date-{i}@legal-date-extractor"
         summary = f"[{d['category']}] {d['date']}"
+        desc = d['context'][:120]
         lines.extend([
             "BEGIN:VEVENT",
             f"UID:{uid}",
             f"SUMMARY:{summary}",
-            f"DESCRIPTION:Found in document. Context: {d['context'][:100]}",
+            f"DESCRIPTION:{desc}",
             "END:VEVENT",
         ])
 
     lines.append("END:VCALENDAR")
-
     Path(path).write_text("\n".join(lines), encoding='utf-8')
-    print(f"📅  Calendar exported: {path}")
 
 
-# ─── RECIPE NOTE ────────────────────────────────────────
-# Why did we build it this way?
-#
-# 1. Optional dependencies — PDF/DOCX support is optional.
-#    The core (text files) works with ZERO installs.
-#
-# 2. Regex patterns — Ordered from most specific to most
-#    general. This avoids false positives from year-only matches.
-#
-# 3. Context extraction — We grab surrounding text to help
-#    readers understand what the date refers to.
-#
-# 4. Keyword-based classification — No ML needed for MVP.
-#    Simple word matching gets 80% accuracy instantly.
-#
-# 5. Recipe format — Every function is a "step" in the recipe.
-#    Read it top to bottom like a tutorial.
-#
-# Next steps for the reader:
-#   - Add more date patterns (Hindi dates, Saka calendar)
-#   - Integrate an LLM for smarter classification
-#   - Build a web UI with Streamlit
-#   - Add batch processing for multiple files
+# ---------------------------------------------------------------------------
+# CLI ENTRY POINT
+# ---------------------------------------------------------------------------
+
+def main():
+    if len(sys.argv) < 2:
+        print("Legal Date Extractor")
+        print("=" * 40)
+        print("Usage:  python extractor.py <file.pdf|file.txt|file.docx>")
+        print()
+        print("Options:")
+        print("  --json     Output results as JSON")
+        print("  --ical     Export dates as an ICS calendar file")
+        print()
+        print("Examples:")
+        print("  python extractor.py contract.pdf")
+        print("  python extractor.py --json judgment.txt")
+        sys.exit(0)
+
+    output_json = '--json' in sys.argv
+    output_ical = '--ical' in sys.argv
+    flags = {'--json', '--ical'}
+    files = [a for a in sys.argv[1:] if a not in flags]
+
+    if not files:
+        print("Error: no document file provided.")
+        sys.exit(1)
+
+    doc_path = files[0]
+
+    print(f"Reading: {doc_path}")
+    text = read_document(doc_path)
+
+    if not text.strip():
+        print("Error: no extractable text found in document.")
+        sys.exit(1)
+
+    print(f"Extracted {len(text):,} characters.\n")
+
+    print("Scanning for dates ...")
+    dates = find_dates(text)
+    print(f"Found {len(dates)} date reference(s).\n")
+
+    if not dates:
+        print("No dates found. The document may use non-standard "
+              "date formatting.")
+        sys.exit(0)
+
+    print("Classifying dates by context ...")
+    dates = classify_dates(dates, text)
+    dates.sort(key=lambda d: d['position'])
+
+    if output_json:
+        clean = [{k: v for k, v in d.items()
+                   if k != 'position'} for d in dates]
+        print(json.dumps(clean, indent=2, ensure_ascii=False))
+    else:
+        print(format_report(dates, doc_path))
+
+    if output_ical:
+        ical_path = Path(doc_path).stem + "_dates.ics"
+        export_ical(dates, ical_path)
+        print(f"\nCalendar exported: {ical_path}")
+
 
 if __name__ == '__main__':
     main()
